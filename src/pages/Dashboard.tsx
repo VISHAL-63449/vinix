@@ -867,9 +867,18 @@ const Dashboard: React.FC = () => {
     const approvedCount = taskProgresses.filter(p => p.status === 'approved').length;
     const dynamicProgress = totalTaskCount > 0 ? Math.round((approvedCount / totalTaskCount) * 100) : (activeEnrollment?.progress || 0);
 
-    const isVerifiedAndIssued = certificates.length > 0 || (dynamicProgress === 100 && (activeEnrollment?.application_status?.startsWith('ISSUED:') || activeEnrollment?.status === 'completed'));
     const isTasksCompleted = dynamicProgress === 100 || (totalTaskCount > 0 && approvedCount >= totalTaskCount);
     const isTasksInProgress = approvedCount > 0 && !isTasksCompleted;
+
+    // Payment & Verification checks
+    // Certificate can ONLY be issued when tasks are completed AND payment is verified by admin (or certificate is already in certificates table)
+    const isPaymentVerified = certificates.length > 0 || Boolean(
+        activeEnrollment?.application_status?.startsWith('PAYMENT_VERIFIED') ||
+        activeEnrollment?.application_status?.startsWith('ISSUED:')
+    );
+    const isPaymentPending = !isPaymentVerified && Boolean(activeEnrollment?.application_status?.startsWith('PAYMENT_PENDING'));
+    const isVerifiedAndIssued = isPaymentVerified && (certificates.length > 0 || isTasksCompleted);
+    const isPaymentRequired = isTasksCompleted && !isVerifiedAndIssued && !isPaymentPending;
 
     const effectiveCertificates: CertificateData[] = certificates.length > 0 ? certificates : (
         isVerifiedAndIssued ? [{
@@ -1743,9 +1752,21 @@ const Dashboard: React.FC = () => {
                         <div className="relative overflow-hidden rounded-2xl sm:rounded-3xl bg-gradient-to-r from-rose-50/90 via-red-50/50 to-rose-100/70 dark:from-red-950/30 dark:via-zinc-900 dark:to-red-950/40 border border-red-200/90 dark:border-red-900/40 p-4 sm:p-5 shadow-sm flex flex-col sm:flex-row items-center justify-between gap-4 text-left select-none">
                             <div className="absolute right-0 top-0 bottom-0 w-64 opacity-15 pointer-events-none bg-gradient-to-l from-red-600 to-transparent" />
                             <div className="flex items-center gap-3.5 sm:gap-4 relative z-10">
-                                <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-red-600 to-rose-600 text-white flex items-center justify-center shrink-0 shadow-md shadow-red-600/30">
+                                <div className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 shadow-md ${
+                                    isVerifiedAndIssued
+                                        ? 'bg-gradient-to-tr from-emerald-600 to-emerald-500 text-white shadow-emerald-600/30'
+                                        : isPaymentPending
+                                            ? 'bg-gradient-to-tr from-amber-500 to-amber-600 text-white shadow-amber-500/30'
+                                            : isPaymentRequired
+                                                ? 'bg-gradient-to-tr from-red-600 to-rose-600 text-white shadow-red-600/30'
+                                                : 'bg-gradient-to-tr from-red-600 to-rose-600 text-white shadow-red-600/30'
+                                }`}>
                                     {isVerifiedAndIssued ? (
                                         <Check className="w-6 h-6 stroke-[3]" />
+                                    ) : isPaymentPending ? (
+                                        <Clock className="w-6 h-6 stroke-[2.5]" />
+                                    ) : isPaymentRequired ? (
+                                        <CreditCard className="w-6 h-6 stroke-[2]" />
                                     ) : (
                                         <GraduationCap className="w-6 h-6" />
                                     )}
@@ -1754,12 +1775,20 @@ const Dashboard: React.FC = () => {
                                     <h3 className="text-sm sm:text-base font-black text-slate-900 dark:text-white">
                                         {isVerifiedAndIssued
                                             ? 'Admin Successfully Verified 🎉'
-                                            : 'Complete All the Tasks & Download Certificate 🎓'}
+                                            : isPaymentPending
+                                                ? 'Payment Under Admin Verification ⏳'
+                                                : isPaymentRequired
+                                                    ? 'All Tasks Completed! Pay Processing Fee 💳'
+                                                    : 'Complete All the Tasks & Download Certificate 🎓'}
                                     </h3>
                                     <p className="text-xs sm:text-[13px] text-slate-600 dark:text-slate-300 font-medium mt-0.5">
                                         {isVerifiedAndIssued
                                             ? 'Your payment and tasks have been verified. Download your verified completion certificate!'
-                                            : 'Complete all milestone tasks and get admin verification to unlock and download your completion certificate!'}
+                                            : isPaymentPending
+                                                ? 'Your payment UTR has been submitted and is currently being verified by an Admin. Check back shortly!'
+                                                : isPaymentRequired
+                                                    ? 'You have completed 100% of your internship tasks. Complete your certificate processing fee to receive your verified completion certificate.'
+                                                    : 'Complete all milestone tasks and get admin verification to unlock and download your completion certificate!'}
                                     </p>
                                 </div>
                             </div>
@@ -1778,6 +1807,22 @@ const Dashboard: React.FC = () => {
                                     >
                                         <FileDown className="w-4 h-4 stroke-[2.5]" />
                                         <span>{downloadingCert ? 'Downloading...' : 'Download Certificate'}</span>
+                                    </button>
+                                ) : isPaymentPending ? (
+                                    <button
+                                        onClick={() => setActiveTab('payment')}
+                                        className="w-full sm:w-auto px-5 py-2.5 sm:py-3 bg-amber-500 hover:bg-amber-600 text-white font-bold rounded-2xl text-xs sm:text-sm shadow-md shadow-amber-500/30 flex items-center justify-center gap-2 transition active:scale-95 whitespace-nowrap cursor-pointer"
+                                    >
+                                        <Clock className="w-4 h-4 stroke-[2.5]" />
+                                        <span>Check Payment Status</span>
+                                    </button>
+                                ) : isPaymentRequired ? (
+                                    <button
+                                        onClick={() => setActiveTab('payment')}
+                                        className="w-full sm:w-auto px-5 py-2.5 sm:py-3 bg-red-600 hover:bg-red-700 text-white font-bold rounded-2xl text-xs sm:text-sm shadow-md shadow-red-600/30 flex items-center justify-center gap-2 transition active:scale-95 whitespace-nowrap cursor-pointer"
+                                    >
+                                        <CreditCard className="w-4 h-4 stroke-[2.5]" />
+                                        <span>Pay Processing Fee</span>
                                     </button>
                                 ) : (
                                     <button
@@ -1812,19 +1857,29 @@ const Dashboard: React.FC = () => {
                                     <span className={`px-3 py-1 rounded-full text-[11px] sm:text-xs font-bold flex items-center gap-1.5 ${
                                         isVerifiedAndIssued
                                             ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800'
-                                            : isTasksCompleted
+                                            : isPaymentPending
                                                 ? 'bg-amber-50 text-amber-600 dark:bg-amber-950/40 dark:text-amber-400 border border-amber-200 dark:border-amber-800'
-                                                : 'bg-red-50 text-red-600 dark:bg-red-950/40 dark:text-red-400 border border-red-200 dark:border-red-800'
+                                                : isPaymentRequired
+                                                    ? 'bg-rose-50 text-rose-600 dark:bg-rose-950/40 dark:text-rose-400 border border-rose-200 dark:border-rose-800'
+                                                    : 'bg-red-50 text-red-600 dark:bg-red-950/40 dark:text-red-400 border border-red-200 dark:border-red-800'
                                     }`}>
                                         <span className={`w-2 h-2 rounded-full ${
-                                            isVerifiedAndIssued ? 'bg-emerald-500' : isTasksCompleted ? 'bg-amber-500 animate-pulse' : 'bg-red-500'
+                                            isVerifiedAndIssued
+                                                ? 'bg-emerald-500'
+                                                : isPaymentPending
+                                                    ? 'bg-amber-500 animate-pulse'
+                                                    : isPaymentRequired
+                                                        ? 'bg-rose-500'
+                                                        : 'bg-red-500'
                                         }`} />
                                         <span>
                                             {isVerifiedAndIssued
                                                 ? 'Certified & Complete'
-                                                : isTasksCompleted
-                                                    ? 'Pending Verification'
-                                                    : `${dynamicProgress}% Complete`}
+                                                : isPaymentPending
+                                                    ? 'Payment Under Review'
+                                                    : isPaymentRequired
+                                                        ? 'Tasks 100% — Fee Pending'
+                                                        : `${dynamicProgress}% Complete`}
                                         </span>
                                     </span>
                                 </div>
@@ -1841,11 +1896,13 @@ const Dashboard: React.FC = () => {
                                     style={{
                                         width: isVerifiedAndIssued
                                             ? 'calc(100% - 3rem)'
-                                            : isTasksCompleted
-                                                ? 'calc(50% - 1.5rem)'
-                                                : isTasksInProgress
-                                                    ? `calc(${16.66 + (dynamicProgress / 100) * 33.33}% - 1rem)`
-                                                    : '16.66%'
+                                            : isPaymentPending
+                                                ? 'calc(75% - 2rem)'
+                                                : isTasksCompleted
+                                                    ? 'calc(50% - 1.5rem)'
+                                                    : isTasksInProgress
+                                                        ? `calc(${16.66 + (dynamicProgress / 100) * 33.33}% - 1rem)`
+                                                        : '16.66%'
                                     }}
                                 />
 
@@ -1924,8 +1981,12 @@ const Dashboard: React.FC = () => {
                                                 } else {
                                                     setActiveTab('certificates');
                                                 }
-                                            } else if (isTasksCompleted) {
-                                                showToast('All tasks completed! Awaiting admin verification.', 'info');
+                                            } else if (isPaymentPending) {
+                                                showToast('Payment submitted! Awaiting admin verification before certificate issuance.', 'info');
+                                                setActiveTab('payment');
+                                            } else if (isPaymentRequired) {
+                                                showToast('All tasks completed! Please complete your certificate processing fee to unlock certificate.', 'info');
+                                                setActiveTab('payment');
                                             } else {
                                                 showToast('Complete all milestone tasks to unlock certificate.', 'info');
                                             }
@@ -1934,14 +1995,18 @@ const Dashboard: React.FC = () => {
                                         <div className={`w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center ring-4 ring-white dark:ring-zinc-900 transition-transform group-hover:scale-110 ${
                                             isVerifiedAndIssued
                                                 ? 'bg-emerald-500 text-white shadow-md shadow-emerald-500/25'
-                                                : isTasksCompleted
+                                                : isPaymentPending
                                                     ? 'bg-amber-500 text-white shadow-md shadow-amber-500/25 animate-pulse'
-                                                    : 'bg-white dark:bg-zinc-800 border-2 border-slate-300 dark:border-zinc-700 text-slate-400'
+                                                    : isPaymentRequired
+                                                        ? 'bg-rose-500 text-white shadow-md shadow-rose-500/25'
+                                                        : 'bg-white dark:bg-zinc-800 border-2 border-slate-300 dark:border-zinc-700 text-slate-400'
                                         }`}>
                                             {isVerifiedAndIssued ? (
                                                 <Check className="w-4 h-4 stroke-[3]" />
-                                            ) : isTasksCompleted ? (
+                                            ) : isPaymentPending ? (
                                                 <Clock className="w-4 h-4 stroke-[2.5]" />
+                                            ) : isPaymentRequired ? (
+                                                <CreditCard className="w-4 h-4 stroke-[2]" />
                                             ) : (
                                                 <Award className="w-4 h-4 stroke-[2] opacity-40" />
                                             )}
@@ -1953,15 +2018,19 @@ const Dashboard: React.FC = () => {
                                             <p className={`text-[10px] sm:text-xs font-semibold mt-0.5 ${
                                                 isVerifiedAndIssued
                                                     ? 'text-emerald-600 dark:text-emerald-400'
-                                                    : isTasksCompleted
+                                                    : isPaymentPending
                                                         ? 'text-amber-600 dark:text-amber-400'
-                                                        : 'text-slate-400 dark:text-slate-500'
+                                                        : isPaymentRequired
+                                                            ? 'text-rose-600 dark:text-rose-400'
+                                                            : 'text-slate-400 dark:text-slate-500'
                                             }`}>
                                                 {isVerifiedAndIssued
                                                     ? 'Ready to Download'
-                                                    : isTasksCompleted
-                                                        ? 'Verification'
-                                                        : 'Locked'}
+                                                    : isPaymentPending
+                                                        ? 'Admin Verifying'
+                                                        : isPaymentRequired
+                                                            ? 'Payment Pending'
+                                                            : 'Locked'}
                                             </p>
                                         </div>
                                     </div>
@@ -2856,14 +2925,34 @@ const Dashboard: React.FC = () => {
 
                                 {effectiveCertificates.length === 0 ? (
                                     <div className="bg-white dark:bg-zinc-900 border border-slate-200/90 dark:border-zinc-800 rounded-3xl p-8 sm:p-12 shadow-sm text-center">
-                                        <div className="w-20 h-20 rounded-3xl bg-red-50 dark:bg-red-950/30 text-red-600 flex items-center justify-center mx-auto mb-5 shadow-inner">
-                                            <Award className="w-10 h-10 stroke-[2.2]" />
+                                        <div className={`w-20 h-20 rounded-3xl flex items-center justify-center mx-auto mb-5 shadow-inner ${
+                                            isPaymentPending
+                                                ? 'bg-amber-50 dark:bg-amber-950/30 text-amber-600'
+                                                : isPaymentRequired
+                                                    ? 'bg-rose-50 dark:bg-rose-950/30 text-rose-600'
+                                                    : 'bg-red-50 dark:bg-red-950/30 text-red-600'
+                                        }`}>
+                                            {isPaymentPending ? (
+                                                <Clock className="w-10 h-10 stroke-[2.2] animate-pulse" />
+                                            ) : isPaymentRequired ? (
+                                                <CreditCard className="w-10 h-10 stroke-[2.2]" />
+                                            ) : (
+                                                <Award className="w-10 h-10 stroke-[2.2]" />
+                                            )}
                                         </div>
                                         <h3 className="text-xl font-black text-slate-900 dark:text-white">
-                                            Certificate Locked — Complete Tasks to Unlock
+                                            {isPaymentPending
+                                                ? 'Certificate Locked — Payment Under Admin Verification'
+                                                : isPaymentRequired
+                                                    ? 'Tasks Completed! Pay Fee to Unlock Certificate'
+                                                    : 'Certificate Locked — Complete Tasks to Unlock'}
                                         </h3>
                                         <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-2 max-w-md mx-auto leading-relaxed">
-                                            Your completion certificate for <strong className="text-slate-800 dark:text-slate-200">{studentTrackTitle}</strong> will be generated once all milestone tasks are approved by mentors.
+                                            {isPaymentPending
+                                                ? 'Your ₹100 certificate processing fee is currently being reviewed by an admin. Your certificate will be issued automatically once verified.'
+                                                : isPaymentRequired
+                                                    ? `Congratulations on completing all tasks for ${studentTrackTitle}! Please complete your certificate processing fee to unlock and receive your verified completion certificate.`
+                                                    : `Your completion certificate for ${studentTrackTitle} will be unlocked once all milestone tasks are approved and the certificate fee is verified.`}
                                         </p>
 
                                         {/* Progress bar inside card */}
@@ -2882,6 +2971,7 @@ const Dashboard: React.FC = () => {
 
                                         {/* Steps to Unlock */}
                                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 max-w-2xl mx-auto mt-6 text-left">
+                                            {/* Step 1: Complete Tasks */}
                                             <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-zinc-800/40 border border-slate-100 dark:border-zinc-800/80 flex items-center gap-3">
                                                 <div className={`w-8 h-8 rounded-xl flex items-center justify-center font-black text-xs shrink-0 ${
                                                     isTasksCompleted ? 'bg-emerald-500 text-white' : 'bg-red-600 text-white'
@@ -2890,22 +2980,56 @@ const Dashboard: React.FC = () => {
                                                 </div>
                                                 <div className="min-w-0">
                                                     <p className="text-xs font-bold text-slate-900 dark:text-white truncate">Complete Tasks</p>
-                                                    <p className="text-[10px] text-slate-400 truncate">{approvedCount}/{totalTaskCount} approved</p>
+                                                    <p className="text-[10px] text-slate-400 truncate">
+                                                        {isTasksCompleted ? '100% Completed' : `${approvedCount}/${totalTaskCount} approved`}
+                                                    </p>
                                                 </div>
                                             </div>
 
+                                            {/* Step 2: Fee & Admin Verification */}
                                             <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-zinc-800/40 border border-slate-100 dark:border-zinc-800/80 flex items-center gap-3">
                                                 <div className={`w-8 h-8 rounded-xl flex items-center justify-center font-black text-xs shrink-0 ${
-                                                    isVerifiedAndIssued ? 'bg-emerald-500 text-white' : 'bg-slate-200 dark:bg-zinc-700 text-slate-500'
+                                                    isPaymentVerified
+                                                        ? 'bg-emerald-500 text-white'
+                                                        : isPaymentPending
+                                                            ? 'bg-amber-500 text-white animate-pulse'
+                                                            : isPaymentRequired
+                                                                ? 'bg-rose-500 text-white'
+                                                                : 'bg-slate-200 dark:bg-zinc-700 text-slate-500'
                                                 }`}>
-                                                    {isVerifiedAndIssued ? <Check className="w-4 h-4 stroke-[3]" /> : '2'}
+                                                    {isPaymentVerified ? (
+                                                        <Check className="w-4 h-4 stroke-[3]" />
+                                                    ) : isPaymentPending ? (
+                                                        <Clock className="w-4 h-4 stroke-[2.5]" />
+                                                    ) : isPaymentRequired ? (
+                                                        <CreditCard className="w-4 h-4 stroke-[2]" />
+                                                    ) : (
+                                                        '2'
+                                                    )}
                                                 </div>
                                                 <div className="min-w-0">
-                                                    <p className="text-xs font-bold text-slate-900 dark:text-white truncate">Admin Review</p>
-                                                    <p className="text-[10px] text-slate-400 truncate">Verification check</p>
+                                                    <p className="text-xs font-bold text-slate-900 dark:text-white truncate">Fee &amp; Verification</p>
+                                                    <p className={`text-[10px] truncate ${
+                                                        isPaymentVerified
+                                                            ? 'text-emerald-500 font-semibold'
+                                                            : isPaymentPending
+                                                                ? 'text-amber-500 font-semibold'
+                                                                : isPaymentRequired
+                                                                    ? 'text-rose-500 font-semibold'
+                                                                    : 'text-slate-400'
+                                                    }`}>
+                                                        {isPaymentVerified
+                                                            ? 'Payment Verified'
+                                                            : isPaymentPending
+                                                                ? 'Under Review'
+                                                                : isPaymentRequired
+                                                                    ? 'Payment Required'
+                                                                    : 'Verification check'}
+                                                    </p>
                                                 </div>
                                             </div>
 
+                                            {/* Step 3: Get Certificate */}
                                             <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-zinc-800/40 border border-slate-100 dark:border-zinc-800/80 flex items-center gap-3">
                                                 <div className={`w-8 h-8 rounded-xl flex items-center justify-center font-black text-xs shrink-0 ${
                                                     isVerifiedAndIssued ? 'bg-emerald-500 text-white' : 'bg-slate-200 dark:bg-zinc-700 text-slate-500'
@@ -2914,17 +3038,28 @@ const Dashboard: React.FC = () => {
                                                 </div>
                                                 <div className="min-w-0">
                                                     <p className="text-xs font-bold text-slate-900 dark:text-white truncate">Get Certificate</p>
-                                                    <p className="text-[10px] text-slate-400 truncate">Instant PDF &amp; link</p>
+                                                    <p className="text-[10px] text-slate-400 truncate">
+                                                        {isVerifiedAndIssued ? 'Ready to Download' : 'Instant PDF & link'}
+                                                    </p>
                                                 </div>
                                             </div>
                                         </div>
 
                                         <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
-                                            {dynamicProgress === 100 ? (
+                                            {isPaymentPending ? (
+                                                <button
+                                                    onClick={() => setActiveTab('payment')}
+                                                    className="px-6 py-3 bg-amber-500 hover:bg-amber-600 text-white font-bold rounded-2xl text-xs sm:text-sm shadow-md shadow-amber-500/30 flex items-center gap-2 transition active:scale-95 cursor-pointer"
+                                                >
+                                                    <Clock className="w-4 h-4 stroke-[2.5]" />
+                                                    <span>Check Payment Status</span>
+                                                </button>
+                                            ) : isPaymentRequired ? (
                                                 <button
                                                     onClick={() => setActiveTab('payment')}
                                                     className="px-6 py-3 bg-red-600 hover:bg-red-700 text-white font-bold rounded-2xl text-xs sm:text-sm shadow-md shadow-red-600/30 flex items-center gap-2 transition active:scale-95 cursor-pointer"
                                                 >
+                                                    <CreditCard className="w-4 h-4 stroke-[2.5]" />
                                                     <span>Proceed to Certificate Fee Payment</span>
                                                     <ArrowRight className="w-4 h-4" />
                                                 </button>
