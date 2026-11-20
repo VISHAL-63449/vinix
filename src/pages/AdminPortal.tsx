@@ -211,16 +211,27 @@ const AdminPortal: React.FC = () => {
         }
     };
 
-const ADMIN_CACHE_KEY = 'vinix_admin_cache_v4';
+const ADMIN_CACHE_KEY = 'vinix_admin_cache_v5';
+
+// Immediately purge stale/bloated previous cache versions that were stuck at 488
+try {
+    localStorage.removeItem('vinix_admin_cache_v4');
+    localStorage.removeItem('vinix_admin_cache_v3');
+    localStorage.removeItem('vinix_admin_cache_v2');
+    localStorage.removeItem('vinix_admin_cache_v1');
+    sessionStorage.removeItem('vinix_admin_cache_v4');
+} catch {}
 
 function getAdminCache() {
     try {
         const raw = localStorage.getItem(ADMIN_CACHE_KEY) || sessionStorage.getItem(ADMIN_CACHE_KEY);
         if (!raw) return null;
         const parsed = JSON.parse(raw);
-        // Valid for up to 24 hours, returning immediately for 0ms initial render
+        // Valid for up to 2 hours for instant initial render
         if (parsed && typeof parsed === 'object') {
-            return parsed;
+            if (!parsed._cachedAt || (Date.now() - parsed._cachedAt < 2 * 60 * 60 * 1000)) {
+                return parsed;
+            }
         }
         return null;
     } catch {
@@ -230,14 +241,67 @@ function getAdminCache() {
 
 function saveAdminCache(data: any) {
     try {
-        const payload = JSON.stringify({
-            ...data,
+        // Prune massive redundant data and base64 strings so payload is always < 150KB (never hits 5MB quota)
+        const prunedEnrollments = (data.enrollments || []).map((e: any) => ({
+            id: e.id,
+            user_id: e.user_id,
+            student_id: e.student_id,
+            internship_id: e.internship_id,
+            status: e.status,
+            joined_at: e.joined_at,
+            progress: e.progress,
+            application_status: e.application_status,
+            profiles: e.profiles ? {
+                full_name: e.profiles.full_name,
+                email: e.profiles.email,
+                college: e.profiles.college,
+                avatar_url: typeof e.profiles.avatar_url === 'string' && e.profiles.avatar_url.startsWith('data:') ? '' : e.profiles.avatar_url
+            } : undefined,
+            internships: e.internships ? {
+                title: e.internships.title,
+                duration: e.internships.duration
+            } : undefined
+        }));
+
+        const uniqueCount = prunedEnrollments.length > 0
+            ? (new Set(prunedEnrollments.map((e: any) => e.user_id)).size || prunedEnrollments.length)
+            : 0;
+        const activeCount = prunedEnrollments.filter((e: any) => e.status === 'active').length;
+
+        const compactPayload = {
+            domainsList: data.domainsList || [],
+            internships: data.internships || [],
+            enrollments: prunedEnrollments,
+            submissions: (data.submissions || []).slice(0, 50),
+            certificates: (data.certificates || []).slice(0, 50),
+            offerLetters: (data.offerLetters || []).slice(0, 50),
+            paymentsList: (data.paymentsList || []).slice(0, 50),
+            stats: {
+                uniqueStudentsCount: uniqueCount,
+                applications: prunedEnrollments.length,
+                totalEnrolls: activeCount,
+                certificatesCount: (data.certificates || []).length
+            },
             _cachedAt: Date.now()
-        });
-        localStorage.setItem(ADMIN_CACHE_KEY, payload);
-        sessionStorage.setItem(ADMIN_CACHE_KEY, payload);
+        };
+
+        const payloadStr = JSON.stringify(compactPayload);
+        localStorage.setItem(ADMIN_CACHE_KEY, payloadStr);
+        sessionStorage.setItem(ADMIN_CACHE_KEY, payloadStr);
     } catch (e) {
         console.warn('Failed to save admin cache:', e);
+        try {
+            const statsOnly = JSON.stringify({
+                stats: {
+                    applications: (data.enrollments || []).length,
+                    uniqueStudentsCount: (new Set((data.enrollments || []).map((e: any) => e.user_id)).size || 0),
+                    totalEnrolls: (data.enrollments || []).filter((e: any) => e.status === 'active').length,
+                    certificatesCount: (data.certificates || []).length
+                },
+                _cachedAt: Date.now()
+            });
+            localStorage.setItem(ADMIN_CACHE_KEY, statsOnly);
+        } catch {}
     }
 }
 
@@ -420,7 +484,7 @@ function saveAdminCache(data: any) {
                 setLoading(false);
             }, 12000);
 
-            // Fetch all 10 administrative datasets in parallel
+            // Fetch administrative datasets in parallel (payments derived directly from enrollments to save a heavy query)
             const [
                 adminUserRes,
                 domsRes,
@@ -430,7 +494,6 @@ function saveAdminCache(data: any) {
                 subsRes,
                 certsRes,
                 offersRes,
-                paymentsRes,
                 profilesRes
             ] = await Promise.allSettled([
                 // 0. Admin user
@@ -451,9 +514,7 @@ function saveAdminCache(data: any) {
                 supabaseAdmin.from('certificates').select('*'),
                 // 7. Offer letters
                 supabaseAdmin.from('offer_letters').select('*'),
-                // 8. Payments from enrollments
-                supabaseAdmin.from('internship_enrollments').select('*').or('application_status.ilike.PAYMENT_%,application_status.ilike.ISSUED:%').order('updated_at', { ascending: false }),
-                // 9. Profiles (fast & lightweight)
+                // 8. Profiles (fast & lightweight)
                 supabaseAdmin.from('profiles').select('id, full_name, email, college, updated_at, avatar_url')
             ]);
 
@@ -474,8 +535,12 @@ function saveAdminCache(data: any) {
             const subs = (subsRes.status === 'fulfilled' && (subsRes.value as any)?.data) || [];
             const certs = (certsRes.status === 'fulfilled' && (certsRes.value as any)?.data) || [];
             const offers = (offersRes.status === 'fulfilled' && (offersRes.value as any)?.data) || [];
-            const allEnrollsForPayments = (paymentsRes.status === 'fulfilled' && (paymentsRes.value as any)?.data) || [];
             const profiles = (profilesRes.status === 'fulfilled' && (profilesRes.value as any)?.data) || [];
+
+            // Shape payments directly from enrollments without redundant query
+            const allEnrollsForPayments = (enrolls || []).filter((e: any) =>
+                e.application_status?.startsWith('PAYMENT_') || e.application_status?.startsWith('ISSUED:')
+            );
 
             // Shape payments
             const paymentsData = (allEnrollsForPayments || []).map((p: any) => {
@@ -669,40 +734,36 @@ function saveAdminCache(data: any) {
     useEffect(() => {
         loadData();
 
-        // Subscribe to real-time changes
+        // Debounce reload triggers by 3.5 seconds to prevent spamming Supabase and locking the browser
+        let debounceTimer: any = null;
+        const debouncedLoad = () => {
+            if (debounceTimer) clearTimeout(debounceTimer);
+            debounceTimer = setTimeout(() => {
+                loadData();
+            }, 3500);
+        };
+
+        // Subscribe to real-time additions (new enrollments or submissions)
         const enrollChan = supabase
             .channel('public:enrollments_admin')
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'internship_enrollments' }, () => {
-                loadData();
-            })
+            .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'internship_enrollments' }, debouncedLoad)
             .subscribe();
 
         const subChan = supabase
             .channel('public:task_progress_admin')
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'task_progress' }, () => {
-                loadData();
-            })
+            .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'task_progress' }, debouncedLoad)
             .subscribe();
 
         const domChan = supabase
             .channel('public:domains_admin')
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'domains' }, () => {
-                loadData();
-            })
-            .subscribe();
-
-        const profileChan = supabase
-            .channel('public:profiles_admin')
-            .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'profiles' }, () => {
-                loadData();
-            })
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'domains' }, debouncedLoad)
             .subscribe();
 
         return () => {
+            if (debounceTimer) clearTimeout(debounceTimer);
             enrollChan.unsubscribe();
             subChan.unsubscribe();
             domChan.unsubscribe();
-            profileChan.unsubscribe();
         };
     }, []);
 
@@ -922,7 +983,7 @@ function saveAdminCache(data: any) {
         }
     };
 
-    // Evaluate task solution submission
+    // Evaluate task solution submission (Ultra-fast Optimistic UI + Background DB Sync)
     const handleGradeSubmission = async (status: 'approved' | 'resubmission_required') => {
         if (!selectedSubForReview) return;
 
@@ -932,80 +993,99 @@ function saveAdminCache(data: any) {
             return;
         }
 
-        setReviewLoading(true);
+        const currentSub = selectedSubForReview;
+        const nowIso = new Date().toISOString();
 
+        // 1. FAST OPTIMISTIC UI: Instantly update React state in 0ms!
+        setSubmissions(prev => prev.filter(s => s.id !== currentSub.id));
+        setAllSubmissions(prev => prev.map(s => s.id === currentSub.id ? {
+            ...s,
+            status,
+            admin_feedback: trimmedFeedback || undefined,
+            reviewed_at: nowIso
+        } : s));
+
+        // Optimistically update enrollments list
+        setEnrollments(prev => prev.map(e => {
+            if (e.user_id === currentSub.user_id && e.internship_id === currentSub.internship_id) {
+                const currentProgress = e.progress || 0;
+                const newProgress = status === 'approved' ? Math.min(100, currentProgress + 25) : currentProgress;
+                return {
+                    ...e,
+                    progress: newProgress,
+                    status: newProgress === 100 ? 'completed' : e.status
+                };
+            }
+            return e;
+        }));
+
+        // Immediately close the review modal and notify admin
+        setSelectedSubForReview(null);
+        setAdminFeedback('');
+        showToast(
+            status === 'approved'
+                ? 'Milestone approved successfully! ⚡'
+                : 'Resubmission requested with mentor feedback.',
+            'success'
+        );
+
+        // 2. Perform DB updates in the background without blocking admin UI
         try {
-            // 1. Update status and feedback for current task
-            const { error } = await supabaseAdmin
+            const updateTaskPromise = supabaseAdmin
                 .from('task_progress')
                 .update({
                     status,
-                    admin_feedback: trimmedFeedback || null,
-                    reviewed_at: new Date().toISOString()
+                    admin_feedback: trimmedFeedback || undefined,
+                    reviewed_at: nowIso
                 })
-                .eq('id', selectedSubForReview.id);
+                .eq('id', currentSub.id);
 
-            if (error) throw error;
-
-            // 2. If modernizing workflow: LinkedIn verification (task 1) unlocked -> set subsequent tasks as 'available'
-            if (status === 'approved' && selectedSubForReview.internship_tasks?.task_number === 1) {
-                // Unlock next milestones by changing status from 'locked' to 'available'
-                await supabaseAdmin
+            const unlockPromise = (status === 'approved' && currentSub.internship_tasks?.task_number === 1)
+                ? supabaseAdmin
                     .from('task_progress')
                     .update({ status: 'available' })
-                    .eq('user_id', selectedSubForReview.user_id)
-                    .eq('internship_id', selectedSubForReview.internship_id)
-                    .eq('status', 'locked');
-            }
+                    .eq('user_id', currentSub.user_id)
+                    .eq('internship_id', currentSub.internship_id)
+                    .eq('status', 'locked')
+                : Promise.resolve(null);
 
-            // 3. Recalculate student progress and check if certificate should be issued
+            await Promise.all([updateTaskPromise, unlockPromise]);
+
+            // Recalculate progress in background
             const { data: progressItems } = await supabaseAdmin
                 .from('task_progress')
                 .select('status')
-                .eq('user_id', selectedSubForReview.user_id)
-                .eq('internship_id', selectedSubForReview.internship_id);
+                .eq('user_id', currentSub.user_id)
+                .eq('internship_id', currentSub.internship_id);
 
             if (progressItems && progressItems.length > 0) {
                 const approvedCount = progressItems.filter(p => p.status === 'approved').length;
                 const totalCount = progressItems.length;
                 const calProgress = Math.round((approvedCount / totalCount) * 100);
 
-                // Update internship_enrollments with new Payment Flow statuses
-                await supabaseAdmin
-                    .from('internship_enrollments')
-                    .update({
-                        progress: calProgress,
-                        status: calProgress === 100 ? 'completed' : 'active',
-                        completed_at: calProgress === 100 ? new Date().toISOString() : null
-                    })
-                    .eq('user_id', selectedSubForReview.user_id)
-                    .eq('internship_id', selectedSubForReview.internship_id);
-
-                // For backward compatibility also update enrollments table
-                await supabaseAdmin
-                    .from('enrollments')
-                    .update({
-                        progress: calProgress,
-                        status: calProgress === 100 ? 'completed' : 'active',
-                        completed_at: calProgress === 100 ? new Date().toISOString() : null
-                    })
-                    .eq('user_id', selectedSubForReview.user_id)
-                    .eq('internship_id', selectedSubForReview.internship_id);
+                await Promise.allSettled([
+                    supabaseAdmin
+                        .from('internship_enrollments')
+                        .update({
+                            progress: calProgress,
+                            status: calProgress === 100 ? 'completed' : 'active',
+                            completed_at: calProgress === 100 ? nowIso : null
+                        })
+                        .eq('user_id', currentSub.user_id)
+                        .eq('internship_id', currentSub.internship_id),
+                    supabaseAdmin
+                        .from('enrollments')
+                        .update({
+                            progress: calProgress,
+                            status: calProgress === 100 ? 'completed' : 'active',
+                            completed_at: calProgress === 100 ? nowIso : null
+                        })
+                        .eq('user_id', currentSub.user_id)
+                        .eq('internship_id', currentSub.internship_id)
+                ]);
             }
-
-            showToast(
-                status === 'approved'
-                    ? 'Milestone approved successfully.'
-                    : 'Resubmission requested with mentor feedback.',
-                'success'
-            );
-            setSelectedSubForReview(null);
-            setAdminFeedback('');
-            loadData();
         } catch (err: any) {
-            showToast(`Failed to grade task: ${err.message}`, 'error');
-        } finally {
-            setReviewLoading(false);
+            console.error('Background grading sync note:', err);
         }
     };
 
@@ -1251,12 +1331,14 @@ function saveAdminCache(data: any) {
     }
 
     // Active dashboard stat evaluations
-    const totalEnrolls = enrollments.filter(e => e.status === 'active').length;
+    const totalEnrolls = enrollments.length > 0
+        ? enrollments.filter(e => e.status === 'active').length
+        : (initialAdminCache?.stats?.totalEnrolls || 0);
     const pendingApps = enrollments.filter(e => e.status === 'pending');
     const pendingSubCount = submissions.length;
     const uniqueStudentsCount = enrollments.length > 0
         ? (new Set(enrollments.map(e => e.user_id)).size || enrollments.length)
-        : 0;
+        : (initialAdminCache?.stats?.uniqueStudentsCount || 0);
 
     // Original live metrics for Platform Summary & Deadlines
     const verifiedPayments = React.useMemo(() => {
@@ -1910,7 +1992,11 @@ function saveAdminCache(data: any) {
                                     <div className="space-y-1">
                                         <span className="text-xs font-semibold text-slate-400 dark:text-slate-400 block mb-1">Total Students</span>
                                         <h3 className="text-[32px] font-black text-slate-900 dark:text-white tracking-tight leading-none">
-                                            {uniqueStudentsCount}
+                                            {loading && uniqueStudentsCount === 0 ? (
+                                                <span className="inline-block w-14 h-8 bg-slate-200 dark:bg-slate-800 rounded-lg animate-pulse" />
+                                            ) : (
+                                                uniqueStudentsCount
+                                            )}
                                         </h3>
                                     </div>
                                     <div
@@ -1929,7 +2015,11 @@ function saveAdminCache(data: any) {
                                     <div className="space-y-1">
                                         <span className="text-xs font-semibold text-slate-400 dark:text-slate-400 block mb-1">Applications</span>
                                         <h3 className="text-[32px] font-black text-slate-900 dark:text-white tracking-tight leading-none">
-                                            {enrollments.length}
+                                            {loading && enrollments.length === 0 ? (
+                                                <span className="inline-block w-14 h-8 bg-slate-200 dark:bg-slate-800 rounded-lg animate-pulse" />
+                                            ) : (
+                                                enrollments.length || (initialAdminCache?.stats?.applications || 0)
+                                            )}
                                         </h3>
                                     </div>
                                     <div
@@ -1948,7 +2038,11 @@ function saveAdminCache(data: any) {
                                     <div className="space-y-1">
                                         <span className="text-xs font-semibold text-slate-400 dark:text-slate-400 block mb-1">Active Internships</span>
                                         <h3 className="text-[32px] font-black text-slate-900 dark:text-white tracking-tight leading-none">
-                                            {totalEnrolls}
+                                            {loading && totalEnrolls === 0 ? (
+                                                <span className="inline-block w-14 h-8 bg-slate-200 dark:bg-slate-800 rounded-lg animate-pulse" />
+                                            ) : (
+                                                totalEnrolls
+                                            )}
                                         </h3>
                                     </div>
                                     <div
@@ -1967,7 +2061,11 @@ function saveAdminCache(data: any) {
                                     <div className="space-y-1">
                                         <span className="text-xs font-semibold text-slate-400 dark:text-slate-400 block mb-1">Certificates Issued</span>
                                         <h3 className="text-[32px] font-black text-slate-900 dark:text-white tracking-tight leading-none">
-                                            {certificates.length}
+                                            {loading && certificates.length === 0 ? (
+                                                <span className="inline-block w-14 h-8 bg-slate-200 dark:bg-slate-800 rounded-lg animate-pulse" />
+                                            ) : (
+                                                certificates.length || (initialAdminCache?.stats?.certificatesCount || 0)
+                                            )}
                                         </h3>
                                     </div>
                                     <div

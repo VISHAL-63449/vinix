@@ -48,9 +48,7 @@ const Login: React.FC = () => {
                 const redirectPath = searchParams.get('redirect');
                 const target = redirectPath || (role === 'admin' ? '/admin' : (role === 'mentor' ? '/mentor' : '/dashboard'));
 
-                setTimeout(() => {
-                    navigate(target);
-                }, 100);
+                navigate(target, { replace: true });
             }
         } catch (err: any) {
             console.error('Login failed:', err);

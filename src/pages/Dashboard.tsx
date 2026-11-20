@@ -187,10 +187,10 @@ const Dashboard: React.FC = () => {
                 (a.internship_tasks?.task_number || 0) - (b.internship_tasks?.task_number || 0)
             );
 
-            // Fetch total task count for current internship
+            // Fetch total task count for current internship (skip network round-trip if already populated)
             let totalTasks = sortedProgress.length;
             const firstEnroll = (enrollData || [])[0];
-            if (firstEnroll?.internship_id) {
+            if (totalTasks === 0 && firstEnroll?.internship_id) {
                 try {
                     const { count } = await supabaseAdmin
                         .from('internship_tasks')

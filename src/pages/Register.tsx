@@ -40,10 +40,7 @@ const Register: React.FC = () => {
 
             if (data.user) {
                 setSuccess('Registration successful! Redirecting to dashboard...');
-
-                setTimeout(() => {
-                    navigate('/dashboard');
-                }, 150);
+                navigate('/dashboard', { replace: true });
             }
         } catch (err: any) {
             console.error('Registration failed:', err);
