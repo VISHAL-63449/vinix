@@ -92,7 +92,7 @@ export const BackupRestoreTab: React.FC<BackupRestoreTabProps> = ({
     // Handle Quick or Modal Backup Creation
     const handleTriggerBackup = async (
         type: 'Database' | 'Students' | 'Full' | 'Files',
-        format: 'sql' | 'json' | 'csv' = 'json'
+        format: 'sql' | 'json' | 'csv' | 'xlsx' = 'json'
     ) => {
         try {
             setIsExporting(true);
@@ -340,31 +340,48 @@ export const BackupRestoreTab: React.FC<BackupRestoreTabProps> = ({
                                 </span>
                             </button>
 
-                            {/* Option 2: Students Data (JSON/CSV) */}
-                            <button
-                                type="button"
-                                disabled={isExporting}
-                                onClick={() => handleTriggerBackup('Students', 'json')}
-                                className="group text-left p-4 rounded-xl border border-slate-200/80 dark:border-slate-800 hover:border-amber-500 dark:hover:border-amber-500 bg-slate-50/50 dark:bg-slate-800/40 hover:bg-amber-50/30 dark:hover:bg-amber-950/20 transition flex flex-col justify-between"
+                            {/* Option 2: Students Data (Excel .XLSX & .JSON) */}
+                            <div
+                                className="group text-left p-4 rounded-xl border border-amber-300/80 dark:border-amber-700/60 bg-amber-50/30 dark:bg-amber-950/20 hover:border-amber-500 transition flex flex-col justify-between"
                             >
                                 <div className="space-y-3">
-                                    <div className="w-10 h-10 rounded-xl bg-amber-100 dark:bg-amber-900/60 text-amber-600 dark:text-amber-300 flex items-center justify-center">
-                                        <Users className="w-5 h-5" />
+                                    <div className="flex items-center justify-between">
+                                        <div className="w-10 h-10 rounded-xl bg-amber-100 dark:bg-amber-900/60 text-amber-600 dark:text-amber-300 flex items-center justify-center">
+                                            <FileSpreadsheet className="w-5 h-5" />
+                                        </div>
+                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                                            EXCEL READY
+                                        </span>
                                     </div>
                                     <div>
-                                        <h3 className="text-sm font-bold text-slate-900 dark:text-white group-hover:text-amber-600 transition">
+                                        <h3 className="text-sm font-bold text-slate-900 dark:text-white">
                                             Students Data
                                         </h3>
                                         <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                                            All 277+ students, enrollments, offers & certificates
+                                            All students, mobile, Intern ID, tasks completed, college &amp; degree
                                         </p>
                                     </div>
                                 </div>
-                                <span className="mt-4 text-[11px] font-bold text-amber-600 dark:text-amber-400 flex items-center space-x-1">
-                                    <span>Download .JSON</span>
-                                    <ChevronRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition" />
-                                </span>
-                            </button>
+                                <div className="mt-4 flex flex-wrap items-center gap-2">
+                                    <button
+                                        type="button"
+                                        disabled={isExporting}
+                                        onClick={() => handleTriggerBackup('Students', 'xlsx')}
+                                        className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center space-x-1 shadow-sm transition active:scale-95 disabled:opacity-50"
+                                    >
+                                        <FileSpreadsheet className="w-3.5 h-3.5" />
+                                        <span>Download .XLSX</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={isExporting}
+                                        onClick={() => handleTriggerBackup('Students', 'json')}
+                                        className="px-2.5 py-1.5 rounded-lg border border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-300 hover:bg-amber-100/60 dark:hover:bg-amber-900/40 text-[11px] font-bold flex items-center space-x-1 transition disabled:opacity-50"
+                                    >
+                                        <span>.JSON</span>
+                                    </button>
+                                </div>
+                            </div>
 
                             {/* Option 3: Full Backup (Portable Package) */}
                             <button
@@ -870,6 +887,27 @@ export const BackupRestoreTab: React.FC<BackupRestoreTabProps> = ({
                                     </div>
                                 </div>
                                 <ArrowDownToLine className="w-4 h-4 text-amber-600" />
+                            </div>
+
+                            {/* Students Excel Workbook (.XLSX) */}
+                            <div
+                                onClick={() => handleTriggerBackup('Students', 'xlsx')}
+                                className="p-3.5 rounded-2xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50/30 dark:bg-emerald-950/20 hover:border-emerald-500 hover:bg-emerald-50/60 dark:hover:bg-emerald-950/40 cursor-pointer transition flex items-center justify-between"
+                            >
+                                <div className="flex items-center space-x-3">
+                                    <div className="w-10 h-10 rounded-xl bg-emerald-100 dark:bg-emerald-900/60 text-emerald-600 flex items-center justify-center">
+                                        <FileSpreadsheet className="w-5 h-5" />
+                                    </div>
+                                    <div>
+                                        <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                                            Students Excel Workbook (.XLSX)
+                                        </h4>
+                                        <p className="text-xs text-slate-500">
+                                            Full rows &amp; columns: Name, Mobile, Intern ID, Tasks Completed, College, Degree &amp; more
+                                        </p>
+                                    </div>
+                                </div>
+                                <ArrowDownToLine className="w-4 h-4 text-emerald-600" />
                             </div>
 
                             {/* Students CSV for Excel */}

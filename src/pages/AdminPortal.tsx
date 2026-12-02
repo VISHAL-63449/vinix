@@ -259,7 +259,8 @@ function saveAdminCache(data: any) {
             } : undefined,
             internships: e.internships ? {
                 title: e.internships.title,
-                duration: e.internships.duration
+                duration: e.internships.duration,
+                category: e.internships.category
             } : undefined
         }));
 
@@ -273,6 +274,19 @@ function saveAdminCache(data: any) {
             internships: data.internships || [],
             enrollments: prunedEnrollments,
             submissions: (data.submissions || []).slice(0, 50),
+            recentSubmissions: (data.allSubmissions || []).slice(0, 20).map((s: any) => ({
+                ...s,
+                student_note: undefined,
+                internship_tasks: s.internship_tasks ? {
+                    task_number: s.internship_tasks.task_number,
+                    title: s.internship_tasks.title
+                } : undefined,
+                profiles: s.profiles ? {
+                    full_name: s.profiles.full_name,
+                    email: s.profiles.email,
+                    avatar_url: typeof s.profiles.avatar_url === 'string' && s.profiles.avatar_url.startsWith('data:') ? '' : s.profiles.avatar_url
+                } : undefined
+            })),
             certificates: (data.certificates || []).slice(0, 50),
             offerLetters: (data.offerLetters || []).slice(0, 50),
             paymentsList: (data.paymentsList || []).slice(0, 50),
@@ -311,7 +325,7 @@ function saveAdminCache(data: any) {
     const [internships, setInternships] = useState<Internship[]>(() => initialAdminCache?.internships || []);
     const [enrollments, setEnrollments] = useState<Enrollment[]>(() => initialAdminCache?.enrollments || []);
     const [submissions, setSubmissions] = useState<TaskProgress[]>(() => initialAdminCache?.submissions || []);
-    const [allSubmissions, setAllSubmissions] = useState<TaskProgress[]>(() => initialAdminCache?.allSubmissions || []);
+    const [allSubmissions, setAllSubmissions] = useState<TaskProgress[]>(() => initialAdminCache?.recentSubmissions || initialAdminCache?.allSubmissions || initialAdminCache?.submissions || []);
     const [gradingSubTab, setGradingSubTab] = useState<'all' | 'pending' | 'resubmissions' | 'reviewed'>('all');
     const [certificates, setCertificates] = useState<Certificate[]>(() => initialAdminCache?.certificates || []);
     const [offerLetters, setOfferLetters] = useState<OfferLetter[]>(() => initialAdminCache?.offerLetters || []);
@@ -477,6 +491,22 @@ function saveAdminCache(data: any) {
         }
     };
 
+    // Helper to fetch all rows beyond Supabase's 1000-row per-request limit
+    async function fetchAllPaginated(buildQuery: (from: number, to: number) => any) {
+        const pageSize = 1000;
+        let from = 0;
+        let allRows: any[] = [];
+        while (true) {
+            const { data, error } = await buildQuery(from, from + pageSize - 1);
+            if (error) throw error;
+            if (!data || data.length === 0) break;
+            allRows = allRows.concat(data);
+            if (data.length < pageSize) break;
+            from += pageSize;
+        }
+        return { data: allRows };
+    }
+
     async function loadData() {
         try {
             // Emergency fallback timeout to ensure loading spinner never gets permanently stuck
@@ -484,7 +514,7 @@ function saveAdminCache(data: any) {
                 setLoading(false);
             }, 12000);
 
-            // Fetch administrative datasets in parallel (payments derived directly from enrollments to save a heavy query)
+            // Fetch administrative datasets in parallel (paginated to bypass Supabase's 1000-row cap)
             const [
                 adminUserRes,
                 domsRes,
@@ -504,18 +534,18 @@ function saveAdminCache(data: any) {
                 supabaseAdmin.from('domains').select('*').order('name'),
                 // 2. Internships
                 supabaseAdmin.from('internships').select('*'),
-                // 3. Applications
-                supabaseAdmin.from('internship_applications').select('*'),
-                // 4. Enrollments
-                supabaseAdmin.from('internship_enrollments').select('*, internships:internship_id(title, duration, category)').order('joined_at', { ascending: false }),
-                // 5. Submissions
-                supabaseAdmin.from('task_progress').select('*, internship_tasks:task_id(task_number, title, description)').or('submitted_at.not.is.null,github_url.not.is.null,linkedin_url.not.is.null,status.eq.submitted,status.eq.approved,status.eq.resubmission_required').order('submitted_at', { ascending: false, nullsFirst: false }),
-                // 6. Certificates
-                supabaseAdmin.from('certificates').select('*'),
-                // 7. Offer letters
-                supabaseAdmin.from('offer_letters').select('*'),
-                // 8. Profiles (fast & lightweight)
-                supabaseAdmin.from('profiles').select('id, full_name, email, college, updated_at, avatar_url')
+                // 3. Applications (paginated past 1000)
+                fetchAllPaginated((from, to) => supabaseAdmin.from('internship_applications').select('*').range(from, to)),
+                // 4. Enrollments (paginated past 1000, newest first)
+                fetchAllPaginated((from, to) => supabaseAdmin.from('internship_enrollments').select('*, internships:internship_id(title, duration, category)').order('joined_at', { ascending: false }).range(from, to)),
+                // 5. Submissions (indexed .in() status + paginated past 1000)
+                fetchAllPaginated((from, to) => supabaseAdmin.from('task_progress').select('*, internship_tasks:task_id(task_number, title)').in('status', ['submitted', 'approved', 'resubmission_required']).order('submitted_at', { ascending: false, nullsFirst: false }).range(from, to)),
+                // 6. Certificates (paginated past 1000)
+                fetchAllPaginated((from, to) => supabaseAdmin.from('certificates').select('*').range(from, to)),
+                // 7. Offer letters (paginated past 1000)
+                fetchAllPaginated((from, to) => supabaseAdmin.from('offer_letters').select('*').range(from, to)),
+                // 8. Profiles (paginated past 1000, fast & lightweight)
+                fetchAllPaginated((from, to) => supabaseAdmin.from('profiles').select('id, full_name, email, college, updated_at, avatar_url').range(from, to))
             ]);
 
             clearTimeout(safetyTimeout);
@@ -550,7 +580,9 @@ function saveAdminCache(data: any) {
                 const utr = parts.slice(1).join(':') || 'MANUAL_UPI';
                 return {
                     payment_id: `PAY_ENROLL_${p.id}`,
-                    student_id: p.user_id,
+                    enrollment_id: p.id,
+                    internship_id: p.internship_id,
+                    student_id: p.user_id || p.student_id,
                     application_id: undefined,
                     amount: 100,
                     payment_status: pState === 'PAYMENT_PENDING' ? 'PENDING' :
@@ -685,18 +717,28 @@ function saveAdminCache(data: any) {
             });
 
             const finalPayments = (paymentsData || []).map((p: any) => {
+                const activeEnrollment = finalEnrolls.find((e: any) => e.id === p.enrollment_id)
+                    || finalEnrolls.find((e: any) => e.user_id === p.student_id || (e as any).student_id === p.student_id);
+                const appDetail = (p.student_id && p.internship_id ? appsMap[`${p.student_id}_${p.internship_id}`] : undefined);
                 const profileDetail = profilesMap[p.student_id];
-                const activeEnrollment = (enrolls || []).find((e: any) => e.user_id === p.student_id);
-                const studentAvatar = getGenuineStudentAvatar(
+                const resolvedName = activeEnrollment?.profiles?.full_name
+                    || appDetail?.student_name
+                    || profileDetail?.full_name
+                    || 'Student';
+                const resolvedEmail = activeEnrollment?.profiles?.email
+                    || appDetail?.email
+                    || profileDetail?.email
+                    || '';
+                const studentAvatar = activeEnrollment?.profiles?.avatar_url || getGenuineStudentAvatar(
                     p.student_id,
-                    profileDetail?.email,
-                    profileDetail?.avatar_url
+                    resolvedEmail,
+                    profileDetail?.avatar_url || appDetail?.avatar_url
                 );
                 return {
                     ...p,
                     profiles: {
-                        full_name: profileDetail?.full_name || 'Alumnus',
-                        email: profileDetail?.email,
+                        full_name: resolvedName,
+                        email: resolvedEmail,
                         avatar_url: studentAvatar
                     },
                     domain_name: activeEnrollment?.internships?.title || 'Unknown Domain'
@@ -996,17 +1038,15 @@ function saveAdminCache(data: any) {
         const currentSub = selectedSubForReview;
         const nowIso = new Date().toISOString();
 
-        // 1. FAST OPTIMISTIC UI: Instantly update React state in 0ms!
-        setSubmissions(prev => prev.filter(s => s.id !== currentSub.id));
-        setAllSubmissions(prev => prev.map(s => s.id === currentSub.id ? {
+        // 1. FAST OPTIMISTIC UI: Instantly update React state AND cache in 0ms!
+        const nextSubmissions = submissions.filter(s => s.id !== currentSub.id);
+        const nextAllSubmissions = allSubmissions.map(s => s.id === currentSub.id ? {
             ...s,
             status,
             admin_feedback: trimmedFeedback || undefined,
             reviewed_at: nowIso
-        } : s));
-
-        // Optimistically update enrollments list
-        setEnrollments(prev => prev.map(e => {
+        } : s);
+        const nextEnrollments = enrollments.map(e => {
             if (e.user_id === currentSub.user_id && e.internship_id === currentSub.internship_id) {
                 const currentProgress = e.progress || 0;
                 const newProgress = status === 'approved' ? Math.min(100, currentProgress + 25) : currentProgress;
@@ -1017,7 +1057,21 @@ function saveAdminCache(data: any) {
                 };
             }
             return e;
-        }));
+        });
+
+        setSubmissions(nextSubmissions);
+        setAllSubmissions(nextAllSubmissions);
+        setEnrollments(nextEnrollments);
+        saveAdminCache({
+            domainsList,
+            internships,
+            enrollments: nextEnrollments,
+            submissions: nextSubmissions,
+            allSubmissions: nextAllSubmissions,
+            certificates,
+            offerLetters,
+            paymentsList
+        });
 
         // Immediately close the review modal and notify admin
         setSelectedSubForReview(null);
@@ -1035,7 +1089,7 @@ function saveAdminCache(data: any) {
                 .from('task_progress')
                 .update({
                     status,
-                    admin_feedback: trimmedFeedback || undefined,
+                    admin_feedback: trimmedFeedback || null,
                     reviewed_at: nowIso
                 })
                 .eq('id', currentSub.id);
@@ -1049,7 +1103,10 @@ function saveAdminCache(data: any) {
                     .eq('status', 'locked')
                 : Promise.resolve(null);
 
-            await Promise.all([updateTaskPromise, unlockPromise]);
+            const [taskUpdateRes] = await Promise.all([updateTaskPromise, unlockPromise]);
+            if (taskUpdateRes?.error) {
+                throw taskUpdateRes.error;
+            }
 
             // Recalculate progress in background
             const { data: progressItems } = await supabaseAdmin
@@ -1084,8 +1141,13 @@ function saveAdminCache(data: any) {
                         .eq('internship_id', currentSub.internship_id)
                 ]);
             }
+
+            // Silently refresh cache from DB so everything stays 100% consistent
+            loadData();
         } catch (err: any) {
             console.error('Background grading sync note:', err);
+            showToast(`Failed to sync approval: ${err?.message || 'Database error'}`, 'error');
+            loadData();
         }
     };
 

@@ -205,6 +205,7 @@ const Dashboard: React.FC = () => {
                 internship_id: e.internship_id,
                 progress: e.progress || 0,
                 status: e.status,
+                application_status: e.application_status,
                 joined_at: e.created_at || e.joined_at || e.enrolled_at,
                 created_at: e.created_at,
                 certificate_status: e.certificate_status || 'NOT_ELIGIBLE',
@@ -776,12 +777,20 @@ const Dashboard: React.FC = () => {
 
         setProcessingPayment(true);
         try {
+            const cleanUtr = utrNumber.trim();
             // Update enrollment status to track payment UTR natively since API isn't available
             const { error } = await supabaseAdmin
                 .from('internship_enrollments')
-                .update({ application_status: `PAYMENT_PENDING:${utrNumber}` })
+                .update({ application_status: `PAYMENT_PENDING:${cleanUtr}` })
                 .eq('id', activeEnrollment.id);
             if (error) throw new Error(error.message || 'Payment update failed');
+
+            // Immediately update local state so UI switches to "Payment Under Verification" right away
+            setEnrollments(prev => prev.map(e =>
+                e.id === activeEnrollment.id
+                    ? { ...e, application_status: `PAYMENT_PENDING:${cleanUtr}` }
+                    : e
+            ));
 
             showToast('Payment successful. Your certificate request has been submitted for admin verification.', 'success');
             loadDashboardData();
@@ -1539,12 +1548,12 @@ const Dashboard: React.FC = () => {
                                                 className="stroke-red-600 transition-all duration-700 ease-out drop-shadow-[0_0_10px_rgba(220,38,38,0.7)]"
                                                 strokeWidth="8"
                                                 strokeDasharray={2 * Math.PI * 40}
-                                                strokeDashoffset={2 * Math.PI * 40 * (1 - (dynamicProgress || 100) / 100)}
+                                                strokeDashoffset={2 * Math.PI * 40 * (1 - (dynamicProgress ?? 0) / 100)}
                                                 strokeLinecap="round"
                                                 fill="transparent"
                                             />
                                         </svg>
-                                        <span className="absolute text-sm sm:text-base font-black text-white">{dynamicProgress || 100}%</span>
+                                        <span className="absolute text-sm sm:text-base font-black text-white">{dynamicProgress ?? 0}%</span>
                                     </div>
                                     <span className="text-[10px] sm:text-[11px] font-bold text-slate-300 mt-1 whitespace-nowrap">Course Progress</span>
                                 </div>
@@ -2829,7 +2838,7 @@ const Dashboard: React.FC = () => {
                                                     <button
                                                         onClick={handleProcessPayment}
                                                         disabled={processingPayment || !utrNumber || utrNumber.length < 5}
-                                                        className="w-full py-4 bg-[#8eb9f0] hover:bg-[#6e9bdc] disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-bold rounded-xl shadow-lg transition flex items-center justify-center space-x-2"
+                                                        className="w-full py-4 bg-red-600 hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-bold rounded-xl shadow-lg shadow-red-600/30 transition flex items-center justify-center space-x-2"
                                                     >
                                                         <CreditCard className="w-4 h-4" />
                                                         <span>{processingPayment ? 'Processing...' : 'Pay Fee ₹100 & Verify'}</span>

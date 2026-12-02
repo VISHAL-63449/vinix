@@ -1,10 +1,11 @@
 import { supabase, supabaseAdmin } from './supabase';
+import * as XLSX from 'xlsx';
 
 export interface BackupItem {
     id: string;
     name: string;
     type: 'Database' | 'Students' | 'Full' | 'Files';
-    format: 'sql' | 'json' | 'csv';
+    format: 'sql' | 'json' | 'csv' | 'xlsx';
     sizeBytes: number;
     sizeFormatted: string;
     createdAt: string;
@@ -153,61 +154,276 @@ export function generateSqlDump(tablesData: Record<string, any[]>): string {
     return sql;
 }
 
-// Convert Student Records to CSV format
-export function generateStudentsCsv(profiles: any[], enrollments: any[], offers: any[], certificates: any[]): string {
-    const headers = [
-        'Student ID',
-        'Full Name',
-        'Email',
-        'Phone',
-        'College',
-        'Course / Branch',
-        'Year of Study',
-        'City',
-        'State',
-        'Enrolled Domain',
-        'Enrollment Status',
-        'Progress %',
-        'Offer Letter ID',
-        'Certificate Status',
-        'Joined Date'
-    ];
+// Build unified student export rows with complete details (Name, Mobile, Intern ID, Tasks Completed, College, Degree, etc.)
+export function buildStudentExportRows(
+    profiles: any[],
+    enrollments: any[],
+    offers: any[],
+    certificates: any[],
+    applications: any[] = [],
+    taskProgresses: any[] = [],
+    internships: any[] = []
+): Record<string, any>[] {
+    // Build fast O(1) lookup maps
+    const profilesMap: Record<string, any> = {};
+    const profilesByEmail: Record<string, any> = {};
+    for (const p of profiles || []) {
+        if (p?.id) profilesMap[p.id] = p;
+        if (p?.email) profilesByEmail[String(p.email).toLowerCase().trim()] = p;
+    }
 
+    const internshipsMap: Record<string, any> = {};
+    for (const i of internships || []) {
+        if (i?.id) internshipsMap[i.id] = i;
+    }
+
+    const appsByKey: Record<string, any> = {};
+    const appsByStudent: Record<string, any> = {};
+    for (const a of applications || []) {
+        if (a?.student_id && a?.internship_id) {
+            appsByKey[`${a.student_id}_${a.internship_id}`] = a;
+        }
+        if (a?.student_id && !appsByStudent[a.student_id]) {
+            appsByStudent[a.student_id] = a;
+        }
+    }
+
+    const offersByUser: Record<string, any> = {};
+    const offersByEmail: Record<string, any> = {};
+    for (const o of offers || []) {
+        const uid = o?.user_id || o?.student_id;
+        if (uid) offersByUser[uid] = o;
+        if (o?.student_email) offersByEmail[String(o.student_email).toLowerCase().trim()] = o;
+    }
+
+    const certsByUser: Record<string, any> = {};
+    for (const c of certificates || []) {
+        if (c?.user_id) certsByUser[c.user_id] = c;
+    }
+
+    const tasksByKey: Record<string, any[]> = {};
+    const tasksByUser: Record<string, any[]> = {};
+    for (const tp of taskProgresses || []) {
+        const uid = tp?.user_id || tp?.student_id;
+        if (uid && tp?.internship_id) {
+            const k = `${uid}_${tp.internship_id}`;
+            if (!tasksByKey[k]) tasksByKey[k] = [];
+            tasksByKey[k].push(tp);
+        }
+        if (uid) {
+            if (!tasksByUser[uid]) tasksByUser[uid] = [];
+            tasksByUser[uid].push(tp);
+        }
+    }
+
+    const formatDate = (val: any) => {
+        if (!val) return 'N/A';
+        try {
+            const d = new Date(val);
+            if (isNaN(d.getTime())) return String(val);
+            return d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+        } catch {
+            return String(val);
+        }
+    };
+
+    const parsePayment = (appStatus?: string) => {
+        if (!appStatus) return { status: 'Not Paid', utr: 'N/A' };
+        const parts = String(appStatus).split(':');
+        const code = parts[0];
+        const utr = parts.slice(1).join(':') || 'N/A';
+        if (code === 'PAYMENT_VERIFIED') return { status: 'Verified', utr };
+        if (code === 'PAYMENT_PENDING') return { status: 'Pending Review', utr };
+        if (code === 'PAYMENT_REJECTED') return { status: 'Rejected', utr };
+        if (code === 'ISSUED') return { status: 'Verified & Issued', utr };
+        return { status: appStatus, utr: 'N/A' };
+    };
+
+    const rows: Record<string, any>[] = [];
+    const seenUserIds = new Set<string>();
+
+    // 1. Export all enrollments (each enrollment has full internship, task, and payment progress)
+    for (const enroll of enrollments || []) {
+        const uid = enroll.user_id || enroll.student_id;
+        if (uid) seenUserIds.add(uid);
+
+        const app = (uid && enroll.internship_id ? appsByKey[`${uid}_${enroll.internship_id}`] : null) || (uid ? appsByStudent[uid] : null);
+        const prof = (uid ? profilesMap[uid] : null) || (app?.email ? profilesByEmail[String(app.email).toLowerCase().trim()] : null);
+        const internship = (enroll.internship_id ? internshipsMap[enroll.internship_id] : null) || enroll.internships;
+        const email = app?.email || prof?.email || '';
+        const offer = (uid ? offersByUser[uid] : null) || (email ? offersByEmail[email.toLowerCase().trim()] : null);
+        const cert = uid ? certsByUser[uid] : null;
+
+        const tpList = (uid && enroll.internship_id ? tasksByKey[`${uid}_${enroll.internship_id}`] : null) || (uid ? tasksByUser[uid] : null) || [];
+        const approvedTasks = tpList.filter((t: any) => t.status === 'approved').length;
+        const submittedTasks = tpList.filter((t: any) => t.status === 'submitted').length;
+        const totalTasks = tpList.length;
+        const calcProgress = totalTasks > 0 ? Math.round((approvedTasks / totalTasks) * 100) : (enroll.progress || 0);
+
+        const internId = offer?.offer_letter_id || (enroll.id ? `VINIX-2026-${String(enroll.id).slice(0, 4).toUpperCase()}` : (uid || 'N/A'));
+        const paymentInfo = parsePayment(enroll.application_status);
+        const certNumber = cert?.certificate_number || (enroll.application_status?.startsWith('ISSUED:') ? enroll.application_status.replace('ISSUED:', '').trim() : 'N/A');
+        const certStatus = cert ? 'Issued' : (enroll.application_status?.startsWith('PAYMENT_VERIFIED') ? 'Payment Verified' : (enroll.certificate_status || 'Locked'));
+
+        const cityDistrict = [app?.city || prof?.city, app?.district].filter(Boolean).join(', ');
+
+        rows.push({
+            'S.No': rows.length + 1,
+            'Intern ID': internId,
+            'Full Name': app?.student_name || prof?.full_name || prof?.name || 'N/A',
+            'Email': email || 'N/A',
+            'Mobile Number': app?.phone || prof?.phone || 'N/A',
+            'College': app?.college || prof?.college || 'N/A',
+            'College Degree / Branch': app?.course_branch || prof?.course_branch || 'N/A',
+            'Year of Study': app?.year_of_study || prof?.year_of_study || 'N/A',
+            'City / District': cityDistrict || 'N/A',
+            'State': app?.state || prof?.state || 'N/A',
+            'Enrolled Domain': internship?.title || app?.domain || enroll?.domain_name || 'N/A',
+            'Duration': internship?.duration || app?.duration || 'N/A',
+            'Enrollment Status': enroll?.status || 'active',
+            'Tasks Completed': approvedTasks,
+            'Total Tasks': totalTasks,
+            'Tasks Summary': totalTasks > 0 ? `${approvedTasks} / ${totalTasks}` : '0 / 0',
+            'Tasks Pending Review': submittedTasks,
+            'Progress %': `${calcProgress}%`,
+            'Payment Status': paymentInfo.status,
+            'Payment UTR / Ref': paymentInfo.utr,
+            'Offer Letter ID': offer?.offer_letter_id || 'N/A',
+            'Certificate Number': certNumber,
+            'Certificate Status': certStatus,
+            'GitHub URL': app?.github_url || prof?.github_url || 'N/A',
+            'LinkedIn URL': app?.linkedin_url || prof?.linkedin_url || 'N/A',
+            'Resume URL': app?.resume_url || 'N/A',
+            'Joined Date': formatDate(enroll?.joined_at || enroll?.created_at || prof?.created_at),
+            'Student User ID': uid || 'N/A'
+        });
+    }
+
+    // 2. Also include any registered student profiles who haven't enrolled yet
+    for (const prof of profiles || []) {
+        if (!prof?.id || seenUserIds.has(prof.id)) continue;
+        if (prof.role && prof.role !== 'student') continue;
+
+        const app = appsByStudent[prof.id];
+        const offer = offersByUser[prof.id] || (prof.email ? offersByEmail[String(prof.email).toLowerCase().trim()] : null);
+        const cert = certsByUser[prof.id];
+
+        rows.push({
+            'S.No': rows.length + 1,
+            'Intern ID': offer?.offer_letter_id || `VINIX-USR-${String(prof.id).slice(0, 4).toUpperCase()}`,
+            'Full Name': app?.student_name || prof.full_name || prof.name || 'N/A',
+            'Email': app?.email || prof.email || 'N/A',
+            'Mobile Number': app?.phone || prof.phone || 'N/A',
+            'College': app?.college || prof.college || 'N/A',
+            'College Degree / Branch': app?.course_branch || prof.course_branch || 'N/A',
+            'Year of Study': app?.year_of_study || prof.year_of_study || 'N/A',
+            'City / District': [app?.city || prof.city, app?.district].filter(Boolean).join(', ') || 'N/A',
+            'State': app?.state || prof.state || 'N/A',
+            'Enrolled Domain': app?.domain || 'Not Enrolled',
+            'Duration': app?.duration || 'N/A',
+            'Enrollment Status': 'Not Enrolled',
+            'Tasks Completed': 0,
+            'Total Tasks': 0,
+            'Tasks Summary': '0 / 0',
+            'Tasks Pending Review': 0,
+            'Progress %': '0%',
+            'Payment Status': 'Not Paid',
+            'Payment UTR / Ref': 'N/A',
+            'Offer Letter ID': offer?.offer_letter_id || 'N/A',
+            'Certificate Number': cert?.certificate_number || 'N/A',
+            'Certificate Status': cert ? 'Issued' : 'Locked',
+            'GitHub URL': app?.github_url || prof.github_url || 'N/A',
+            'LinkedIn URL': app?.linkedin_url || prof.linkedin_url || 'N/A',
+            'Resume URL': app?.resume_url || 'N/A',
+            'Joined Date': formatDate(prof.created_at),
+            'Student User ID': prof.id
+        });
+    }
+
+    return rows;
+}
+
+// Generate real Microsoft Excel (.xlsx) workbook with auto-sized columns and Summary sheet
+export function generateStudentsExcelBuffer(
+    profiles: any[],
+    enrollments: any[],
+    offers: any[],
+    certificates: any[],
+    applications: any[] = [],
+    taskProgresses: any[] = [],
+    internships: any[] = []
+): Uint8Array {
+    const rows = buildStudentExportRows(profiles, enrollments, offers, certificates, applications, taskProgresses, internships);
+
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.json_to_sheet(rows);
+
+    // Auto-calculate clean column widths so no values are truncated
+    if (rows.length > 0) {
+        const headers = Object.keys(rows[0]);
+        ws['!cols'] = headers.map((header) => {
+            let maxLen = header.length;
+            for (const row of rows) {
+                const cellVal = row[header] !== undefined && row[header] !== null ? String(row[header]) : '';
+                if (cellVal.length > maxLen) maxLen = cellVal.length;
+            }
+            return { wch: Math.min(Math.max(maxLen + 3, 10), 42) };
+        });
+    }
+
+    XLSX.utils.book_append_sheet(wb, ws, 'Students Data');
+
+    // Summary Sheet
+    const totalCompletedTasks = rows.reduce((sum, r) => sum + (Number(r['Tasks Completed']) || 0), 0);
+    const verifiedPaymentsCount = rows.filter(r => String(r['Payment Status']).includes('Verified')).length;
+    const issuedCertsCount = rows.filter(r => r['Certificate Status'] === 'Issued').length;
+    const summaryRows = [
+        { Metric: 'Report Name', Value: 'VINIX Student Directory & Progress Report' },
+        { Metric: 'Generated At', Value: new Date().toLocaleString('en-IN') },
+        { Metric: 'Total Records', Value: rows.length },
+        { Metric: 'Total Enrollments', Value: (enrollments || []).length },
+        { Metric: 'Total Approved Tasks Completed', Value: totalCompletedTasks },
+        { Metric: 'Verified Payments', Value: verifiedPaymentsCount },
+        { Metric: 'Certificates Issued', Value: issuedCertsCount }
+    ];
+    const summaryWs = XLSX.utils.json_to_sheet(summaryRows);
+    summaryWs['!cols'] = [{ wch: 32 }, { wch: 40 }];
+    XLSX.utils.book_append_sheet(wb, summaryWs, 'Summary');
+
+    const wbout = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+    return new Uint8Array(wbout);
+}
+
+// Convert Student Records to CSV format (with UTF-8 BOM for clean Excel opening)
+export function generateStudentsCsv(
+    profiles: any[],
+    enrollments: any[],
+    offers: any[],
+    certificates: any[],
+    applications: any[] = [],
+    taskProgresses: any[] = [],
+    internships: any[] = []
+): string {
+    const rowsData = buildStudentExportRows(profiles, enrollments, offers, certificates, applications, taskProgresses, internships);
+    if (rowsData.length === 0) return '';
+
+    const headers = Object.keys(rowsData[0]);
     const escapeCsv = (str: any) => {
         if (str === null || str === undefined) return '""';
         const s = String(str).replace(/"/g, '""');
         return `"${s}"`;
     };
 
-    const rows = profiles.map(p => {
-        const enroll = enrollments.find(e => e.user_id === p.id || e.student_id === p.id);
-        const offer = offers.find(o => o.user_id === p.id || o.student_id === p.id || o.student_email === p.email);
-        const cert = certificates.find(c => c.user_id === p.id);
+    const csvLines = [
+        headers.map(escapeCsv).join(','),
+        ...rowsData.map(row => headers.map(h => escapeCsv(row[h])).join(','))
+    ];
 
-        return [
-            escapeCsv(p.id),
-            escapeCsv(p.full_name || 'N/A'),
-            escapeCsv(p.email || 'N/A'),
-            escapeCsv(p.phone || 'N/A'),
-            escapeCsv(p.college || 'N/A'),
-            escapeCsv(p.course_branch || 'N/A'),
-            escapeCsv(p.year_of_study || 'N/A'),
-            escapeCsv(p.city || 'N/A'),
-            escapeCsv(p.state || 'N/A'),
-            escapeCsv(enroll?.internships?.title || enroll?.domain_name || 'N/A'),
-            escapeCsv(enroll?.status || 'N/A'),
-            escapeCsv(enroll?.progress !== undefined ? `${enroll.progress}%` : '0%'),
-            escapeCsv(offer?.offer_letter_id || 'N/A'),
-            escapeCsv(cert?.status || enroll?.certificate_status || 'N/A'),
-            escapeCsv(enroll?.joined_at || p.created_at || 'N/A')
-        ].join(',');
-    });
-
-    return [headers.join(','), ...rows].join('\n');
+    return '\uFEFF' + csvLines.join('\n');
 }
 
-// Trigger automatic browser file download
-export function triggerFileDownload(content: string, fileName: string, contentType: string) {
+// Trigger automatic browser file download (supports text and binary Excel files)
+export function triggerFileDownload(content: BlobPart, fileName: string, contentType: string) {
     const blob = new Blob([content], { type: contentType });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -222,7 +438,7 @@ export function triggerFileDownload(content: string, fileName: string, contentTy
 // Create backup execution
 export async function createSystemBackup(
     type: 'Database' | 'Students' | 'Full' | 'Files',
-    format: 'sql' | 'json' | 'csv' = 'json',
+    format: 'sql' | 'json' | 'csv' | 'xlsx' = 'json',
     adminName = 'Vishal R',
     onProgress?: (msg: string) => void
 ): Promise<BackupItem> {
@@ -240,7 +456,7 @@ export async function createSystemBackup(
 
     let targetTables: readonly string[] = DATABASE_TABLES;
     if (type === 'Students') {
-        targetTables = ['profiles', 'internship_enrollments', 'internship_applications', 'task_progress', 'offer_letters', 'certificates'];
+        targetTables = ['profiles', 'internships', 'internship_enrollments', 'internship_applications', 'task_progress', 'offer_letters', 'certificates'];
     }
 
     for (let i = 0; i < targetTables.length; i++) {
@@ -259,7 +475,7 @@ export async function createSystemBackup(
         }
     }
 
-    let fileContent = '';
+    let fileContent: BlobPart = '';
     let fileName = '';
     let contentType = 'application/json';
 
@@ -267,15 +483,30 @@ export async function createSystemBackup(
         fileContent = generateSqlDump(tablesData);
         fileName = `vinix_${type.toLowerCase()}_backup_${timestampStr}.sql`;
         contentType = 'application/sql';
+    } else if (format === 'xlsx' && type === 'Students') {
+        fileContent = generateStudentsExcelBuffer(
+            tablesData.profiles || [],
+            tablesData.internship_enrollments || [],
+            tablesData.offer_letters || [],
+            tablesData.certificates || [],
+            tablesData.internship_applications || [],
+            tablesData.task_progress || [],
+            tablesData.internships || []
+        ) as unknown as BlobPart;
+        fileName = `vinix_students_data_${timestampStr}.xlsx`;
+        contentType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
     } else if (format === 'csv' && type === 'Students') {
         fileContent = generateStudentsCsv(
             tablesData.profiles || [],
             tablesData.internship_enrollments || [],
             tablesData.offer_letters || [],
-            tablesData.certificates || []
+            tablesData.certificates || [],
+            tablesData.internship_applications || [],
+            tablesData.task_progress || [],
+            tablesData.internships || []
         );
         fileName = `vinix_students_${timestampStr}.csv`;
-        contentType = 'text/csv';
+        contentType = 'text/csv;charset=utf-8;';
     } else {
         // Structured JSON Backup
         const backupPayload = {
