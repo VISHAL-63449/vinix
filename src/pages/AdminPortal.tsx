@@ -521,7 +521,8 @@ function saveAdminCache(data: any) {
                 intersRes,
                 appsRes,
                 enrollsRes,
-                subsRes,
+                pendingSubsRes,
+                reviewedSubsRes,
                 certsRes,
                 offersRes,
                 profilesRes
@@ -538,8 +539,10 @@ function saveAdminCache(data: any) {
                 fetchAllPaginated((from, to) => supabaseAdmin.from('internship_applications').select('*').range(from, to)),
                 // 4. Enrollments (paginated past 1000, newest first)
                 fetchAllPaginated((from, to) => supabaseAdmin.from('internship_enrollments').select('*, internships:internship_id(title, duration, category)').order('joined_at', { ascending: false }).range(from, to)),
-                // 5. Submissions (indexed .in() status + paginated past 1000)
-                fetchAllPaginated((from, to) => supabaseAdmin.from('task_progress').select('*, internship_tasks:task_id(task_number, title)').in('status', ['submitted', 'approved', 'resubmission_required']).order('submitted_at', { ascending: false, nullsFirst: false }).range(from, to)),
+                // 5a. All pending task submissions (fast, never truncated)
+                supabaseAdmin.from('task_progress').select('*, internship_tasks:task_id(task_number, title)').eq('status', 'submitted').order('submitted_at', { ascending: false, nullsFirst: false }),
+                // 5b. Latest 300 reviewed task submissions (fast, avoids 3000-row scan)
+                supabaseAdmin.from('task_progress').select('*, internship_tasks:task_id(task_number, title)').in('status', ['approved', 'resubmission_required']).order('submitted_at', { ascending: false, nullsFirst: false }).limit(300),
                 // 6. Certificates (paginated past 1000)
                 fetchAllPaginated((from, to) => supabaseAdmin.from('certificates').select('*').range(from, to)),
                 // 7. Offer letters (paginated past 1000)
@@ -562,7 +565,14 @@ function saveAdminCache(data: any) {
             const inters = (intersRes.status === 'fulfilled' && (intersRes.value as any)?.data) || [];
             const apps = (appsRes.status === 'fulfilled' && (appsRes.value as any)?.data) || [];
             const enrolls = (enrollsRes.status === 'fulfilled' && (enrollsRes.value as any)?.data) || [];
-            const subs = (subsRes.status === 'fulfilled' && (subsRes.value as any)?.data) || [];
+            const pendingSubs = (pendingSubsRes.status === 'fulfilled' && (pendingSubsRes.value as any)?.data) || [];
+            const reviewedSubs = (reviewedSubsRes.status === 'fulfilled' && (reviewedSubsRes.value as any)?.data) || [];
+            const subIdsSeen = new Set<string>();
+            const subs = [...pendingSubs, ...reviewedSubs].filter((s: any) => {
+                if (!s?.id || subIdsSeen.has(s.id)) return false;
+                subIdsSeen.add(s.id);
+                return true;
+            });
             const certs = (certsRes.status === 'fulfilled' && (certsRes.value as any)?.data) || [];
             const offers = (offersRes.status === 'fulfilled' && (offersRes.value as any)?.data) || [];
             const profiles = (profilesRes.status === 'fulfilled' && (profilesRes.value as any)?.data) || [];
@@ -1357,6 +1367,12 @@ function saveAdminCache(data: any) {
                 });
 
             if (error) throw error;
+
+            // Mark student's enrollment as ISSUED so dashboard unlocks certificate
+            await supabaseAdmin
+                .from('internship_enrollments')
+                .update({ application_status: `ISSUED:${certNo}` })
+                .eq('user_id', certStudentId);
 
             // Trigger server-side PDF generation & email delivery
             fetch('/api/generate-certificate', {

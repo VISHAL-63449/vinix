@@ -880,10 +880,11 @@ const Dashboard: React.FC = () => {
     const isTasksInProgress = approvedCount > 0 && !isTasksCompleted;
 
     // Payment & Verification checks
-    // Certificate can ONLY be issued when tasks are completed AND payment is verified by admin (or certificate is already in certificates table)
-    const isPaymentVerified = certificates.length > 0 || Boolean(
+    // Certificate can ONLY be issued when tasks are completed AND payment is verified by admin (PAYMENT_VERIFIED or ISSUED)
+    const isPaymentVerified = Boolean(
         activeEnrollment?.application_status?.startsWith('PAYMENT_VERIFIED') ||
-        activeEnrollment?.application_status?.startsWith('ISSUED:')
+        activeEnrollment?.application_status?.startsWith('ISSUED:') ||
+        (!activeEnrollment && certificates.length > 0)
     );
     const isPaymentPending = !isPaymentVerified && Boolean(activeEnrollment?.application_status?.startsWith('PAYMENT_PENDING'));
     const isVerifiedAndIssued = isPaymentVerified && (certificates.length > 0 || isTasksCompleted);
@@ -1657,8 +1658,18 @@ const Dashboard: React.FC = () => {
                                 {/* Item 4: Certificate */}
                                 <button
                                     onClick={() => {
-                                        if (certificates.length > 0) {
-                                            handleDownloadCertificateDirect(certificates[0]);
+                                        if (isVerifiedAndIssued) {
+                                            if (certificates.length > 0) {
+                                                handleDownloadCertificateDirect(certificates[0]);
+                                            } else {
+                                                setActiveTab('certificates');
+                                            }
+                                        } else if (isPaymentRequired) {
+                                            showToast('All tasks completed! Please complete your certificate fee payment.', 'info');
+                                            setActiveTab('payment');
+                                        } else if (isPaymentPending) {
+                                            showToast('Payment is under admin verification. Your certificate will unlock once verified.', 'info');
+                                            setActiveTab('payment');
                                         } else {
                                             showToast('Complete all milestone tasks and get admin verification to download your certificate.', 'info');
                                             setActiveTab('certificates');
@@ -1679,7 +1690,7 @@ const Dashboard: React.FC = () => {
                                                 {downloadingCert ? 'Downloading...' : 'Certificate'}
                                             </h4>
                                             <p className="text-[10px] sm:text-[11px] text-slate-400 truncate">
-                                                {certificates.length > 0 ? 'Download certificate' : 'Unlock on completion'}
+                                                {isVerifiedAndIssued ? 'Download certificate' : isPaymentRequired ? 'Pay fee to unlock' : isPaymentPending ? 'Awaiting verification' : 'Unlock on completion'}
                                             </p>
                                         </div>
                                     </div>
@@ -1688,7 +1699,7 @@ const Dashboard: React.FC = () => {
                                             {downloadingCert ? 'Downloading...' : 'Certificate'}
                                         </h4>
                                         <p className="text-[10px] text-slate-400 font-medium leading-tight mt-0.5">
-                                            {certificates.length > 0 ? 'Download certificate' : 'Unlock on completion'}
+                                            {isVerifiedAndIssued ? 'Download certificate' : isPaymentRequired ? 'Pay fee to unlock' : isPaymentPending ? 'Awaiting verification' : 'Unlock on completion'}
                                         </p>
                                     </div>
                                     <div className="hidden md:flex w-6 h-6 rounded-full bg-slate-100 dark:bg-zinc-800 text-slate-400 group-hover:bg-red-600 group-hover:text-white items-center justify-center shrink-0 transition-colors ml-2">
@@ -2051,7 +2062,7 @@ const Dashboard: React.FC = () => {
                         <div className="space-y-8">
 
                                 {/* 100% Completion Payment Prompt Banner */}
-                                {dynamicProgress === 100 && activeEnrollment && !activeEnrollment.application_status?.startsWith('PAYMENT_') && !activeEnrollment.application_status?.startsWith('ISSUED:') && certificates.length === 0 && (
+                                {isPaymentRequired && activeEnrollment && (
                                     <div className="bg-gradient-to-r from-red-600 via-rose-600 to-red-700 rounded-3xl p-6 sm:p-8 flex flex-col sm:flex-row items-center gap-6 shadow-lg relative overflow-hidden text-left animate-fade-in-up">
                                         <div className="hidden sm:flex absolute right-0 top-0 opacity-10 pointer-events-none transform translate-x-1/4 -translate-y-1/4">
                                             <svg width="200" height="200" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2L15.09 8.26L22 9.27L17 14.14L18.18 21.02L12 17.77L5.82 21.02L7 14.14L2 9.27L8.91 8.26L12 2Z" /></svg>
@@ -2076,7 +2087,7 @@ const Dashboard: React.FC = () => {
                                     </div>
                                 )}
 
-                                {dynamicProgress === 100 && activeEnrollment?.application_status?.startsWith('PAYMENT_PENDING') && certificates.length === 0 && (
+                                {isPaymentPending && (
                                     <div className="bg-gradient-to-r from-amber-500 to-amber-400 rounded-3xl p-6 sm:p-8 flex flex-col sm:flex-row items-center gap-6 shadow-lg relative overflow-hidden text-left animate-fade-in-up">
                                         <div className="p-4 bg-white/20 rounded-2xl flex-shrink-0 backdrop-blur-md">
                                             <svg className="w-8 h-8 text-white animate-spin" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>
@@ -2758,7 +2769,7 @@ const Dashboard: React.FC = () => {
                         {/* Tab display: Payment (New Placeholder) */}
                         {activeTab === 'payment' && (
                             <div className="space-y-6">
-                                {dynamicProgress === 100 && activeEnrollment && !activeEnrollment.application_status?.startsWith('PAYMENT_') && !activeEnrollment.application_status?.startsWith('ISSUED:') && certificates.length === 0 ? (
+                                {isTasksCompleted && activeEnrollment && !isPaymentVerified && !isPaymentPending ? (
                                     <div className="w-full animate-fade-in-up">
                                         <div className="mb-6 text-left">
                                             <h2 className="text-xl font-bold text-slate-800 dark:text-white flex items-center space-x-2">
@@ -2860,14 +2871,14 @@ const Dashboard: React.FC = () => {
                                         </div>
                                         <div className="bg-white dark:bg-brand-cardDark border border-slate-205 dark:border-slate-805 rounded-xl p-12 text-center shadow-sm">
                                             <CreditCard className="w-12 h-12 text-slate-350 mx-auto mb-4" />
-                                            {activeEnrollment?.application_status?.startsWith('PAYMENT_PENDING') && certificates.length === 0 ? (
+                                            {isPaymentPending ? (
                                                 <>
                                                     <h3 className="text-base font-bold text-amber-600">Payment Under Verification</h3>
                                                     <p className="text-xs text-slate-400 mt-2 max-w-sm mx-auto">
                                                         Your payment is currently being reviewed by an admin. You will be notified once it is verified.
                                                     </p>
                                                 </>
-                                            ) : activeEnrollment?.application_status?.startsWith('ISSUED:') || activeEnrollment?.application_status?.startsWith('PAYMENT_VERIFIED') || certificates.length > 0 ? (
+                                            ) : isPaymentVerified ? (
                                                 <>
                                                     <h3 className="text-base font-bold text-[#22c55e]">Payment Verified</h3>
                                                     <p className="text-xs text-slate-400 mt-2 max-w-sm mx-auto">
